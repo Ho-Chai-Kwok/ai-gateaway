@@ -14,7 +14,7 @@ local last = tonumber(data[2]) or now
 tokens = math.min(capacity, (now-last) * rate + tokens)
 local allowed = 0
 if tokens >= cost then
-    tokens = tokens - cost
+    tokens = math.min(capacity,tokens - cost)
     allowed = 1
 end
 
@@ -37,3 +37,6 @@ class TokenBucket:
         )
 
         return allowed, left
+
+    def refund(self, user_id,token):
+        return self.consume (user_id, -token)
