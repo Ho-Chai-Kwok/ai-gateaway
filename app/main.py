@@ -1,18 +1,23 @@
+import logging
+
 from fastapi import FastAPI
 import redis
 from fastapi import HTTPException
 from pydantic import BaseModel
 from app.limiter import TokenBucket
-from app.llm import call_llm
+from app.providers import ProviderError, build_provider
 from app.router import pick_route
 from app.cache import ResponseCache
 from app.settings import settings
 
 
+logger = logging.getLogger(__name__)
+
 app = FastAPI()
 r = redis.Redis.from_url(settings.redis_url, decode_responses=True)
 
 bucket = TokenBucket(r, settings.bucket_capacity, settings.refill_per_sec)
+provider = build_provider(settings)
 cache = ResponseCache(r, settings.cache_ttl_seconds)
 
 class ChatRequest(BaseModel):
@@ -28,7 +33,7 @@ def chat(req:ChatRequest):
 
     # 1. Pick the model
     route = pick_route(req.prompt)
-    model, max_tokens = route["model"], route["max_tokens"]
+    model, max_tokens = route.model, route.max_tokens
 
     # 2. Check for cache hit
     cached = cache.get(model, req.prompt)
@@ -42,10 +47,11 @@ def chat(req:ChatRequest):
     if not allowed:
         raise HTTPException(status_code=429, detail = "Token limit reached")
 
-    # 4. Call claude
+    # 4. Call the LLM
     try:
-        text, used, finished = call_llm(req.prompt, model, max_tokens)
-    except:
+        text, used, finished = provider.generate(req.prompt, model, max_tokens)
+    except ProviderError:
+        logger.exception("LLM call failed")
         bucket.refund(req.user_id, reserve)
         raise HTTPException(status_code=502, detail = "Upstream LLM Error")
 
