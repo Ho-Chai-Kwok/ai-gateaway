@@ -11,6 +11,9 @@ class Settings(BaseSettings):
 
     redis_url: str = "redis://localhost:6379"
 
+    # When set, this key is registered for the user "demo" at startup
+    demo_api_key: str = ""
+
     llm_provider: Literal["ollama", "anthropic"] = "ollama"
     small_model: str = "llama3.2:1b"
     large_model: str = "llama3.2:3b"
