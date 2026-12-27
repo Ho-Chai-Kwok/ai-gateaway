@@ -6,13 +6,14 @@ from app.limiter import TokenBucket
 from app.llm import call_llm
 from app.router import pick_route
 from app.cache import ResponseCache
+from app.settings import settings
 
 
 app = FastAPI()
-r = redis.Redis(host = "localhost", port = 6379, decode_responses=True)
+r = redis.Redis.from_url(settings.redis_url, decode_responses=True)
 
-bucket = TokenBucket(r, capacity=5000)
-cache = ResponseCache(r)
+bucket = TokenBucket(r, settings.bucket_capacity, settings.refill_per_sec)
+cache = ResponseCache(r, settings.cache_ttl_seconds)
 
 class ChatRequest(BaseModel):
     user_id : str
