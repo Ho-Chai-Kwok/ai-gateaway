@@ -50,7 +50,7 @@ def chat(req:ChatRequest):
         raise HTTPException(status_code=502, detail = "Upstream LLM Error")
 
     # 5. Settle the bill and save complete answers only
-    _, left = bucket.refund(req.user_id, max(0, reserve-used))
+    left = bucket.refund(req.user_id, max(0, reserve-used))
     if finished and text:
         cache.set(model, req.prompt, text)
     return {"reply" : text, "model" : model, "cached" : False, "token_used" : used, "token_left" : left}
