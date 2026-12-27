@@ -1,0 +1,67 @@
+services:
+  gateway:
+    build: .
+    ports:
+      - "127.0.0.1:8000:8000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      REDIS_URL: redis://redis:6379
+      OLLAMA_URL: http://ollama:11434
+      DEMO_API_KEY: ${DEMO_API_KEY-demo-key}
+    depends_on:
+      redis:
+        condition: service_healthy
+      pull-models:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Redis and Ollama are not published to the host, so they cannot clash with
+  # copies already running there.
+  redis:
+    image: redis:8.12-alpine
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  ollama:
+    image: ollama/ollama:0.40.26
+    volumes:
+      - ollama-models:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # Runs once: downloads the models if they are missing, then exits.
+  pull-models:
+    image: ollama/ollama:0.40.26
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+      LLM_PROVIDER: ${LLM_PROVIDER:-ollama}
+      SMALL_MODEL: ${SMALL_MODEL:-llama3.2:1b}
+      LARGE_MODEL: ${LARGE_MODEL:-llama3.2:3b}
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        [ "$$LLM_PROVIDER" = ollama ] || exit 0
+        for model in "$$SMALL_MODEL" "$$LARGE_MODEL"; do
+          ollama show "$$model" >/dev/null 2>&1 || ollama pull "$$model"
+        done
+    depends_on:
+      ollama:
+        condition: service_healthy
+
+volumes:
+  redis-data:
+  ollama-models:
