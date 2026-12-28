@@ -1,3 +1,4 @@
+import logging
 from abc import ABC, abstractmethod
 from typing import NamedTuple
 
@@ -5,7 +6,9 @@ import anthropic
 import httpx2
 
 from app.router import Size
-from app.settings import Settings
+from app.settings import ProviderName, Settings
+
+logger = logging.getLogger(__name__)
 
 
 class LLMResult(NamedTuple):
@@ -133,25 +136,39 @@ class AnthropicProvider(Provider):
         )
 
 
-def build_provider(settings: Settings) -> Provider:
-    if settings.llm_provider == "mock":
-        return MockProvider()
-    if settings.llm_provider == "groq":
-        return GroqProvider(
-            settings.groq_url,
-            settings.groq_api_key,
-            settings.groq_small_model,
-            settings.groq_large_model,
-        )
-    if settings.llm_provider == "anthropic":
-        return AnthropicProvider(
-            settings.anthropic_api_key,
-            settings.anthropic_small_model,
-            settings.anthropic_large_model,
-        )
-    return OllamaProvider(
-        settings.ollama_url,
-        settings.ollama_timeout_seconds,
-        settings.ollama_small_model,
-        settings.ollama_large_model,
-    )
+def build_provider(name: ProviderName, settings: Settings) -> Provider:
+    match name:
+        case "ollama":
+            return OllamaProvider(
+                settings.ollama_url,
+                settings.ollama_timeout_seconds,
+                settings.ollama_small_model,
+                settings.ollama_large_model,
+            )
+        case "groq":
+            return GroqProvider(
+                settings.groq_url,
+                settings.groq_api_key,
+                settings.groq_small_model,
+                settings.groq_large_model,
+            )
+        case "anthropic":
+            return AnthropicProvider(
+                settings.anthropic_api_key,
+                settings.anthropic_small_model,
+                settings.anthropic_large_model,
+            )
+        case "mock":
+            return MockProvider()
+
+
+def generate_with_fallback(
+    providers: list[Provider], prompt: str, size: Size, max_tokens: int
+) -> tuple[Provider, LLMResult]:
+    """Try each provider in order. Returns the one that answered and its reply."""
+    for provider in providers:
+        try:
+            return provider, provider.generate(prompt, provider.models[size], max_tokens)
+        except ProviderError as e:
+            logger.warning("Provider %s failed: %s", provider.name, e)
+    raise ProviderError("Every provider failed")

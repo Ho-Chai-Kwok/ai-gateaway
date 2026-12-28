@@ -48,13 +48,13 @@ services:
     image: ollama/ollama:0.40.26
     environment:
       OLLAMA_HOST: http://ollama:11434
-      LLM_PROVIDER: ${LLM_PROVIDER:-ollama}
+      PROVIDERS: ${LLM_PROVIDER:-ollama},${LLM_FALLBACKS:-}
       SMALL_MODEL: ${OLLAMA_SMALL_MODEL:-llama3.2:1b}
       LARGE_MODEL: ${OLLAMA_LARGE_MODEL:-llama3.2:3b}
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
-        [ "$$LLM_PROVIDER" = ollama ] || exit 0
+        case "$$PROVIDERS" in *ollama*) ;; *) exit 0 ;; esac
         for model in "$$SMALL_MODEL" "$$LARGE_MODEL"; do
           ollama show "$$model" >/dev/null 2>&1 || ollama pull "$$model"
         done

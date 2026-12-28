@@ -1,7 +1,9 @@
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import Field
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+ProviderName = Literal["ollama", "groq", "mock", "anthropic"]
 
 
 class Settings(BaseSettings):
@@ -14,7 +16,9 @@ class Settings(BaseSettings):
     # When set, this key is registered for the user "demo" at startup
     demo_api_key: str = ""
 
-    llm_provider: Literal["ollama", "groq", "mock", "anthropic"] = "ollama"
+    llm_provider: ProviderName = "ollama"
+    # Tried in order when llm_provider fails, e.g. LLM_FALLBACKS=groq,mock
+    llm_fallbacks: Annotated[list[ProviderName], NoDecode] = []
 
     ollama_url: str = "http://localhost:11434"
     ollama_timeout_seconds: float = Field(default=300, gt=0)
@@ -33,6 +37,13 @@ class Settings(BaseSettings):
     bucket_capacity: int = Field(default=5000, gt=0)
     refill_per_sec: float = Field(default=10, gt=0)
     cache_ttl_seconds: int = Field(default=3600, gt=0)
+
+    @field_validator("llm_fallbacks", mode="before")
+    @classmethod
+    def split_commas(cls, value):
+        if isinstance(value, str):
+            return [name.strip() for name in value.split(",") if name.strip()]
+        return value
 
 
 settings = Settings()

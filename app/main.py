@@ -10,7 +10,7 @@ from pydantic import BaseModel
 from app.auth import ApiKeys
 from app.cache import ResponseCache
 from app.limiter import TokenBucket
-from app.providers import ProviderError, build_provider
+from app.providers import ProviderError, build_provider, generate_with_fallback
 from app.router import pick_route
 from app.settings import settings
 
@@ -20,7 +20,10 @@ r = redis.Redis.from_url(settings.redis_url, decode_responses=True)
 
 bucket = TokenBucket(r, settings.bucket_capacity, settings.refill_per_sec)
 cache = ResponseCache(r, settings.cache_ttl_seconds)
-provider = build_provider(settings)
+providers = [
+    build_provider(name, settings) for name in [settings.llm_provider, *settings.llm_fallbacks]
+]
+primary = providers[0]
 api_keys = ApiKeys(r)
 
 
@@ -45,6 +48,7 @@ class ChatRequest(BaseModel):
 
 class ChatResponse(BaseModel):
     reply: str
+    provider: str
     model: str
     cached: bool
     tokens_used: int
@@ -58,15 +62,22 @@ def health():
 
 @app.post("/chat")
 def chat(req: ChatRequest, user_id: Annotated[str, Depends(current_user)]) -> ChatResponse:
-    # 1. Pick the model
+    # 1. Pick a small or large model
     size, max_tokens = pick_route(req.prompt)
-    model = provider.models[size]
 
     # 2. A cached answer costs nothing
+    model = primary.models[size]
     cached = cache.get(model, req.prompt)
     if cached is not None:
         _, left = bucket.consume(user_id, 0)
-        return ChatResponse(reply=cached, model=model, cached=True, tokens_used=0, tokens_left=left)
+        return ChatResponse(
+            reply=cached,
+            provider=primary.name,
+            model=model,
+            cached=True,
+            tokens_used=0,
+            tokens_left=left,
+        )
 
     # 3. Reserve for the worst case: about 4 characters per prompt token,
     #    100 for hidden tokens the provider adds, and the longest reply allowed
@@ -75,16 +86,24 @@ def chat(req: ChatRequest, user_id: Annotated[str, Depends(current_user)]) -> Ch
     if not allowed:
         raise HTTPException(status_code=429, detail="Token limit reached")
 
-    # 4. Call the LLM
+    # 4. Call the LLM, falling back to the next provider if one fails
     try:
-        text, used, finished = provider.generate(req.prompt, model, max_tokens)
+        provider, result = generate_with_fallback(providers, req.prompt, size, max_tokens)
     except ProviderError:
         logger.exception("LLM call failed")
         bucket.refund(user_id, reserve)
         raise HTTPException(status_code=502, detail="Upstream LLM error")
 
-    # 5. Settle the bill and save complete answers only
-    left = bucket.refund(user_id, max(0, reserve - used))
-    if finished and text:
-        cache.set(model, req.prompt, text)
-    return ChatResponse(reply=text, model=model, cached=False, tokens_used=used, tokens_left=left)
+    # 5. Settle the bill. Save complete answers only, and only from the primary
+    #    provider, so a fallback's answer is not served after the primary recovers.
+    left = bucket.refund(user_id, max(0, reserve - result.tokens_used))
+    if result.finished and result.text and provider is primary:
+        cache.set(model, req.prompt, result.text)
+    return ChatResponse(
+        reply=result.text,
+        provider=provider.name,
+        model=provider.models[size],
+        cached=False,
+        tokens_used=result.tokens_used,
+        tokens_left=left,
+    )
