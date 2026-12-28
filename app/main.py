@@ -59,7 +59,8 @@ def health():
 @app.post("/chat")
 def chat(req: ChatRequest, user_id: Annotated[str, Depends(current_user)]) -> ChatResponse:
     # 1. Pick the model
-    model, max_tokens = pick_route(req.prompt)
+    size, max_tokens = pick_route(req.prompt)
+    model = provider.models[size]
 
     # 2. A cached answer costs nothing
     cached = cache.get(model, req.prompt)

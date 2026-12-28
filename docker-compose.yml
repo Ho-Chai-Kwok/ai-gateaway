@@ -49,8 +49,8 @@ services:
     environment:
       OLLAMA_HOST: http://ollama:11434
       LLM_PROVIDER: ${LLM_PROVIDER:-ollama}
-      SMALL_MODEL: ${SMALL_MODEL:-llama3.2:1b}
-      LARGE_MODEL: ${LARGE_MODEL:-llama3.2:3b}
+      SMALL_MODEL: ${OLLAMA_SMALL_MODEL:-llama3.2:1b}
+      LARGE_MODEL: ${OLLAMA_LARGE_MODEL:-llama3.2:3b}
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |

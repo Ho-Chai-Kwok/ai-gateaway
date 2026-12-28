@@ -1,15 +1,15 @@
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
-from app.settings import settings
+Size = Literal["small", "large"]
 
 
 class Route(NamedTuple):
-    model: str
+    size: Size  # each provider maps this to one of its own models
     max_tokens: int
 
 
-SMALL = Route(settings.small_model, max_tokens=500)
-LARGE = Route(settings.large_model, max_tokens=2000)
+SMALL = Route("small", max_tokens=500)
+LARGE = Route("large", max_tokens=2000)
 
 HARD_WORDS = ["explain", "analyse", "analyze", "compare", "debug", "step by step", "write code"]
 

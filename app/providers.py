@@ -4,6 +4,7 @@ from typing import NamedTuple
 import anthropic
 import httpx2
 
+from app.router import Size
 from app.settings import Settings
 
 
@@ -18,14 +19,23 @@ class ProviderError(Exception):
 
 
 class Provider(ABC):
+    name: str
+
+    def __init__(self, small_model: str, large_model: str):
+        self.models: dict[Size, str] = {"small": small_model, "large": large_model}
+
     @abstractmethod
     def generate(self, prompt: str, model: str, max_tokens: int) -> LLMResult:
         """Return the reply, or raise ProviderError."""
 
 
 class OllamaProvider(Provider):
-    def __init__(self, base_url: str, timeout: float):
-        self.client = httpx2.Client(base_url=base_url, timeout=timeout)
+    name = "ollama"
+
+    def __init__(self, base_url: str, timeout: float, small_model: str, large_model: str):
+        super().__init__(small_model, large_model)
+        # Generating can be slow on a CPU, but connecting should not be.
+        self.client = httpx2.Client(base_url=base_url, timeout=httpx2.Timeout(timeout, connect=5))
 
     def generate(self, prompt, model, max_tokens):
         try:
@@ -50,9 +60,12 @@ class OllamaProvider(Provider):
 
 
 class AnthropicProvider(Provider):
-    def __init__(self, api_key: str):
+    name = "anthropic"
+
+    def __init__(self, api_key: str, small_model: str, large_model: str):
+        super().__init__(small_model, large_model)
         if not api_key:
-            raise ValueError("LLM_PROVIDER=anthropic needs ANTHROPIC_API_KEY in .env")
+            raise ValueError("The anthropic provider needs ANTHROPIC_API_KEY in .env")
         self.client = anthropic.Anthropic(api_key=api_key)
 
     def generate(self, prompt, model, max_tokens):
@@ -74,5 +87,14 @@ class AnthropicProvider(Provider):
 
 def build_provider(settings: Settings) -> Provider:
     if settings.llm_provider == "anthropic":
-        return AnthropicProvider(settings.anthropic_api_key)
-    return OllamaProvider(settings.ollama_url, settings.ollama_timeout_seconds)
+        return AnthropicProvider(
+            settings.anthropic_api_key,
+            settings.anthropic_small_model,
+            settings.anthropic_large_model,
+        )
+    return OllamaProvider(
+        settings.ollama_url,
+        settings.ollama_timeout_seconds,
+        settings.ollama_small_model,
+        settings.ollama_large_model,
+    )
