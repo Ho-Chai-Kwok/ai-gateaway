@@ -23,3 +23,16 @@ curl localhost:8000/chat \
 ```
 
 Interactive API docs: http://localhost:8000/docs
+
+## Providers
+
+Set these in `.env`, then run `docker compose up` again. The `/chat` call stays the same.
+
+| `LLM_PROVIDER` | Cost | Needs |
+| --- | --- | --- |
+| `ollama` (default) | Free, runs locally | Nothing |
+| `groq` | Free tier, hosted | `GROQ_API_KEY` from [console.groq.com](https://console.groq.com) |
+| `mock` | Free, fixed replies | Nothing |
+| `anthropic` | Paid | `ANTHROPIC_API_KEY` |
+
+`LLM_FALLBACKS=groq,mock` sets which providers to try, in order, if the first one fails. Each response names the provider and model that answered.
