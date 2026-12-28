@@ -69,8 +69,8 @@ def chat(req: ChatRequest, user_id: Annotated[str, Depends(current_user)]) -> Ch
         return ChatResponse(reply=cached, model=model, cached=True, tokens_used=0, tokens_left=left)
 
     # 3. Reserve for the worst case: about 4 characters per prompt token,
-    #    20 for hidden tokens, and the longest reply allowed
-    reserve = len(req.prompt) // 4 + 20 + max_tokens
+    #    100 for hidden tokens the provider adds, and the longest reply allowed
+    reserve = len(req.prompt) // 4 + 100 + max_tokens
     allowed, _ = bucket.consume(user_id, reserve)
     if not allowed:
         raise HTTPException(status_code=429, detail="Token limit reached")

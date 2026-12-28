@@ -71,6 +71,42 @@ class OllamaProvider(Provider):
             raise ProviderError(f"Ollama: {e!r}") from e
 
 
+class GroqProvider(Provider):
+    name = "groq"
+
+    def __init__(self, base_url: str, api_key: str, small_model: str, large_model: str):
+        super().__init__(small_model, large_model)
+        if not api_key:
+            raise ValueError("The groq provider needs GROQ_API_KEY in .env")
+        self.client = httpx2.Client(
+            base_url=base_url,
+            headers={"Authorization": f"Bearer {api_key}"},
+            timeout=httpx2.Timeout(60, connect=5),
+        )
+
+    def generate(self, prompt, model, max_tokens):
+        try:
+            resp = self.client.post(
+                "/chat/completions",
+                json={
+                    "model": model,
+                    "messages": [{"role": "user", "content": prompt}],
+                    "max_completion_tokens": max_tokens,
+                    "reasoning_effort": "low",
+                },
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            choice = data["choices"][0]
+            return LLMResult(
+                text=choice["message"]["content"] or "",
+                tokens_used=data["usage"]["total_tokens"],
+                finished=choice["finish_reason"] == "stop",
+            )
+        except (httpx2.HTTPError, ValueError, KeyError, IndexError) as e:
+            raise ProviderError(f"Groq: {e!r}") from e
+
+
 class AnthropicProvider(Provider):
     name = "anthropic"
 
@@ -100,6 +136,13 @@ class AnthropicProvider(Provider):
 def build_provider(settings: Settings) -> Provider:
     if settings.llm_provider == "mock":
         return MockProvider()
+    if settings.llm_provider == "groq":
+        return GroqProvider(
+            settings.groq_url,
+            settings.groq_api_key,
+            settings.groq_small_model,
+            settings.groq_large_model,
+        )
     if settings.llm_provider == "anthropic":
         return AnthropicProvider(
             settings.anthropic_api_key,
