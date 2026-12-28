@@ -14,7 +14,7 @@ class Settings(BaseSettings):
     # When set, this key is registered for the user "demo" at startup
     demo_api_key: str = ""
 
-    llm_provider: Literal["ollama", "anthropic"] = "ollama"
+    llm_provider: Literal["ollama", "mock", "anthropic"] = "ollama"
 
     ollama_url: str = "http://localhost:11434"
     ollama_timeout_seconds: float = Field(default=300, gt=0)

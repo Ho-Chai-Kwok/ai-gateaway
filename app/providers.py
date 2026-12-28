@@ -29,6 +29,18 @@ class Provider(ABC):
         """Return the reply, or raise ProviderError."""
 
 
+class MockProvider(Provider):
+    """Always gives the same reply. For tests, CI and load tests: no key, no model."""
+
+    name = "mock"
+
+    def __init__(self):
+        super().__init__("mock-small", "mock-large")
+
+    def generate(self, prompt, model, max_tokens):
+        return LLMResult(text="This is a mock reply.", tokens_used=25, finished=True)
+
+
 class OllamaProvider(Provider):
     name = "ollama"
 
@@ -86,6 +98,8 @@ class AnthropicProvider(Provider):
 
 
 def build_provider(settings: Settings) -> Provider:
+    if settings.llm_provider == "mock":
+        return MockProvider()
     if settings.llm_provider == "anthropic":
         return AnthropicProvider(
             settings.anthropic_api_key,
