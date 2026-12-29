@@ -79,9 +79,10 @@ def chat(req: ChatRequest, user_id: Annotated[str, Depends(current_user)]) -> Ch
             tokens_left=left,
         )
 
-    # 3. Reserve for the worst case: about 4 characters per prompt token,
-    #    100 for hidden tokens the provider adds, and the longest reply allowed
-    reserve = len(req.prompt) // 4 + 100 + max_tokens
+    # 3. Reserve for the worst case: about 3 bytes per prompt token (this also
+    #    fits languages such as Chinese, at 3 bytes a character), 100 for hidden
+    #    tokens the provider adds, and the longest reply allowed
+    reserve = len(req.prompt.encode()) // 3 + 100 + max_tokens
     allowed, _ = bucket.consume(user_id, reserve)
     if not allowed:
         raise HTTPException(status_code=429, detail="Token limit reached")
@@ -89,14 +90,14 @@ def chat(req: ChatRequest, user_id: Annotated[str, Depends(current_user)]) -> Ch
     # 4. Call the LLM, falling back to the next provider if one fails
     try:
         provider, result = generate_with_fallback(providers, req.prompt, size, max_tokens)
-    except ProviderError:
+    except ProviderError as e:
         logger.exception("LLM call failed")
         bucket.refund(user_id, reserve)
-        raise HTTPException(status_code=502, detail="Upstream LLM error")
+        raise HTTPException(status_code=502, detail="Upstream LLM error") from e
 
     # 5. Settle the bill. Save complete answers only, and only from the primary
     #    provider, so a fallback's answer is not served after the primary recovers.
-    left = bucket.refund(user_id, max(0, reserve - result.tokens_used))
+    left = bucket.settle(user_id, reserve, result.tokens_used)
     if result.finished and result.text and provider is primary:
         cache.set(model, req.prompt, result.text)
     return ChatResponse(
