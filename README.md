@@ -1,5 +1,7 @@
 # AI Gateway
 
+[![CI](https://github.com/Ho-Chai-Kwok/ai-gateaway/actions/workflows/ci.yml/badge.svg)](https://github.com/Ho-Chai-Kwok/ai-gateaway/actions/workflows/ci.yml)
+
 A rate-limiting, cost-controlling gateway in front of any LLM API.
 
 ## Quick start
@@ -36,3 +38,14 @@ Set these in `.env`, then run `docker compose up` again. The `/chat` call stays 
 | `anthropic` | Paid | `ANTHROPIC_API_KEY` |
 
 `LLM_FALLBACKS=groq,mock` sets which providers to try, in order, if the first one fails. Each response names the provider and model that answered.
+
+## Tests
+
+The tests need a Redis on `localhost:6379` and use its database 15. They use the mock provider, so no key is needed.
+
+```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements-dev.txt
+pytest
+```
