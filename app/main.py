@@ -1,5 +1,6 @@
 import logging
 import time
+import uuid
 from contextlib import asynccontextmanager
 from typing import Annotated
 
@@ -12,6 +13,7 @@ from pydantic import BaseModel
 from app.auth import Account, ApiKeys
 from app.cache import ResponseCache
 from app.limiter import TokenBucket
+from app.logs import request_id, setup_logging
 from app.metrics import LATENCY, REQUESTS, TOKENS
 from app.plans import PLANS, PlanName
 from app.providers import ProviderError, build_provider, generate_with_fallback
@@ -19,6 +21,7 @@ from app.router import pick_route
 from app.settings import settings
 from app.usage import Usage
 
+setup_logging()
 logger = logging.getLogger(__name__)
 
 r = redis.Redis.from_url(settings.redis_url, decode_responses=True)
@@ -49,17 +52,28 @@ app = FastAPI(title="AI Gateway", lifespan=lifespan)
 @app.middleware("http")
 async def observe(request: Request, call_next):
     start = time.perf_counter()
+    request_id.set(uuid.uuid4().hex)
     status = 500  # what the client gets if call_next raises
     try:
         response = await call_next(request)
         status = response.status_code
+        response.headers["X-Request-ID"] = request_id.get()
         return response
     finally:
         # The route's own path, so a scanner's random URLs share one label
         route = request.scope.get("route")
         path = route.path if route else "unmatched"
+        seconds = time.perf_counter() - start
         REQUESTS.labels(path, status).inc()
-        LATENCY.labels(path).observe(time.perf_counter() - start)
+        LATENCY.labels(path).observe(seconds)
+        if path not in ("/health", "/metrics"):  # polled every few seconds
+            fields = {
+                "method": request.method,
+                "path": path,
+                "status": status,
+                "duration_ms": round(seconds * 1000, 1),
+            }
+            logger.info("request", extra={"fields": fields})
 
 
 api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
@@ -121,6 +135,19 @@ def get_usage(account: CurrentAccount) -> UsageResponse:
     )
 
 
+def log_chat(account: Account, provider: str, model: str, cached: bool, tokens: int):
+    # Never the prompt, the reply or the API key: those are private
+    fields = {
+        "key_name": account.name,
+        "plan": account.plan,
+        "provider": provider,
+        "model": model,
+        "cached": cached,
+        "tokens_used": tokens,
+    }
+    logger.info("chat answered", extra={"fields": fields})
+
+
 @app.post("/chat")
 def chat(req: ChatRequest, account: CurrentAccount) -> ChatResponse:
     bucket = buckets[account.plan]
@@ -134,6 +161,7 @@ def chat(req: ChatRequest, account: CurrentAccount) -> ChatResponse:
     if cached is not None:
         _, left = bucket.consume(account.id, 0)
         usage.record(account.id, 0)
+        log_chat(account, primary.name, model, cached=True, tokens=0)
         return ChatResponse(
             reply=cached,
             provider=primary.name,
@@ -164,6 +192,7 @@ def chat(req: ChatRequest, account: CurrentAccount) -> ChatResponse:
     left = bucket.settle(account.id, reserve, result.tokens_used)
     usage.record(account.id, result.tokens_used)
     TOKENS.labels(account.name, account.plan).inc(result.tokens_used)
+    log_chat(account, provider.name, provider.models[size], cached=False, tokens=result.tokens_used)
     if result.finished and result.text and provider is primary:
         cache.set(model, req.prompt, result.text)
     return ChatResponse(
