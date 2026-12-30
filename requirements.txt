@@ -1,6 +1,7 @@
 anthropic==2.23.0
 fastapi==0.168.3
 httpx2==2.18.1
+prometheus-client==0.27.0
 pydantic==2.14.4
 pydantic-settings==2.16.4
 redis==8.2.1

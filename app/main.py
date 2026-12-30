@@ -1,15 +1,18 @@
 import logging
+import time
 from contextlib import asynccontextmanager
 from typing import Annotated
 
 import redis
-from fastapi import Depends, FastAPI, HTTPException, Security
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, Security
 from fastapi.security import APIKeyHeader
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel
 
 from app.auth import Account, ApiKeys
 from app.cache import ResponseCache
 from app.limiter import TokenBucket
+from app.metrics import LATENCY, REQUESTS, TOKENS
 from app.plans import PLANS, PlanName
 from app.providers import ProviderError, build_provider, generate_with_fallback
 from app.router import pick_route
@@ -41,6 +44,24 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="AI Gateway", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def observe(request: Request, call_next):
+    start = time.perf_counter()
+    status = 500  # what the client gets if call_next raises
+    try:
+        response = await call_next(request)
+        status = response.status_code
+        return response
+    finally:
+        # The route's own path, so a scanner's random URLs share one label
+        route = request.scope.get("route")
+        path = route.path if route else "unmatched"
+        REQUESTS.labels(path, status).inc()
+        LATENCY.labels(path).observe(time.perf_counter() - start)
+
+
 api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
 
 
@@ -79,6 +100,11 @@ class UsageResponse(BaseModel):
 @app.get("/health")
 def health():
     return {"status": "ok", "redis": r.ping()}
+
+
+@app.get("/metrics", include_in_schema=False)
+def metrics():
+    return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
 @app.get("/usage")
@@ -137,6 +163,7 @@ def chat(req: ChatRequest, account: CurrentAccount) -> ChatResponse:
     #    provider, so a fallback's answer is not served after the primary recovers.
     left = bucket.settle(account.id, reserve, result.tokens_used)
     usage.record(account.id, result.tokens_used)
+    TOKENS.labels(account.name, account.plan).inc(result.tokens_used)
     if result.finished and result.text and provider is primary:
         cache.set(model, req.prompt, result.text)
     return ChatResponse(

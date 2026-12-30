@@ -1,7 +1,6 @@
 import hashlib
 
-HITS_KEY = "stats:cache_hits"
-MISSES_KEY = "stats:cache_misses"
+from app.metrics import CACHE
 
 
 class ResponseCache:
@@ -15,7 +14,7 @@ class ResponseCache:
 
     def get(self, model, prompt):
         reply = self.r.get(self._key(model, prompt))
-        self.r.incr(MISSES_KEY if reply is None else HITS_KEY)
+        CACHE.labels("miss" if reply is None else "hit").inc()
         return reply
 
     def set(self, model, prompt, reply):

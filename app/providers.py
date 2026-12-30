@@ -5,6 +5,7 @@ from typing import NamedTuple
 import anthropic
 import httpx2
 
+from app.metrics import PROVIDER_ERRORS
 from app.router import Size
 from app.settings import ProviderName, Settings
 
@@ -170,5 +171,6 @@ def generate_with_fallback(
         try:
             return provider, provider.generate(prompt, provider.models[size], max_tokens)
         except ProviderError as e:
+            PROVIDER_ERRORS.labels(provider.name).inc()
             logger.warning("Provider %s failed: %s", provider.name, e)
     raise ProviderError("Every provider failed")
