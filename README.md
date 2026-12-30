@@ -39,6 +39,21 @@ Set these in `.env`, then run `docker compose up` again. The `/chat` call stays 
 
 `LLM_FALLBACKS=groq,mock` sets which providers to try, in order, if the first one fails. Each response names the provider and model that answered.
 
+## API keys and budgets
+
+Every key has its own budget. A `free` key gets 5,000 tokens an hour and a `pro` key 50,000. Change both in `.env`. Redis stores only a hash of each key, so a new key is printed once.
+
+```bash
+docker compose exec gateway python -m app.keys create alice --plan pro
+docker compose exec gateway python -m app.keys revoke PASTE_KEY
+curl localhost:8000/usage -H "X-API-Key: demo-key"
+```
+
+## Monitoring
+
+- `/metrics` has Prometheus metrics: requests by status (including 429s), response times, cache hits and misses, tokens per key and provider failures. It needs no key, so do not expose it publicly.
+- Logs are JSON, one object per line. Each request has an ID, also sent back in the `X-Request-ID` header. Prompts, replies and API keys are never logged.
+
 ## Tests
 
 The tests need a Redis on `localhost:6379` and use its database 15. They use the mock provider, so no key is needed.
