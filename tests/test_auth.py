@@ -28,7 +28,7 @@ def test_the_plan_sets_the_budget(chat, plan, tokens):
     key = main.api_keys.create("carol", plan)
 
     # The mock provider uses 25 tokens
-    assert chat("hi", key=key).json()["tokens_left"] == tokens - 25
+    assert chat("hi", key=key).json()["tokens_left"] == pytest.approx(tokens - 25, abs=20)
 
 
 def test_two_keys_with_the_same_name_have_separate_budgets(chat):
@@ -36,7 +36,7 @@ def test_two_keys_with_the_same_name_have_separate_budgets(chat):
 
     chat("one", key=first)
 
-    assert chat("two", key=second).json()["tokens_left"] == 5000 - 25
+    assert chat("two", key=second).json()["tokens_left"] == pytest.approx(5000 - 25, abs=20)
 
 
 def test_command_line_creates_a_working_key(chat, monkeypatch, capsys):

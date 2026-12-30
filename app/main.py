@@ -10,10 +10,11 @@ from pydantic import BaseModel
 from app.auth import Account, ApiKeys
 from app.cache import ResponseCache
 from app.limiter import TokenBucket
-from app.plans import PLANS
+from app.plans import PLANS, PlanName
 from app.providers import ProviderError, build_provider, generate_with_fallback
 from app.router import pick_route
 from app.settings import settings
+from app.usage import Usage
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +30,7 @@ providers = [
 ]
 primary = providers[0]
 api_keys = ApiKeys(r)
+usage = Usage(r)
 
 
 @asynccontextmanager
@@ -65,9 +67,32 @@ class ChatResponse(BaseModel):
     tokens_left: int
 
 
+class UsageResponse(BaseModel):
+    name: str
+    plan: PlanName
+    tokens_per_hour: int
+    tokens_left: int
+    total_requests: int
+    total_tokens_used: int
+
+
 @app.get("/health")
 def health():
     return {"status": "ok", "redis": r.ping()}
+
+
+@app.get("/usage")
+def get_usage(account: CurrentAccount) -> UsageResponse:
+    _, left = buckets[account.plan].consume(account.id, 0)
+    requests, tokens = usage.totals(account.id)
+    return UsageResponse(
+        name=account.name,
+        plan=account.plan,
+        tokens_per_hour=PLANS[account.plan].tokens_per_hour,
+        tokens_left=left,
+        total_requests=requests,
+        total_tokens_used=tokens,
+    )
 
 
 @app.post("/chat")
@@ -82,6 +107,7 @@ def chat(req: ChatRequest, account: CurrentAccount) -> ChatResponse:
     cached = cache.get(model, req.prompt)
     if cached is not None:
         _, left = bucket.consume(account.id, 0)
+        usage.record(account.id, 0)
         return ChatResponse(
             reply=cached,
             provider=primary.name,
@@ -110,6 +136,7 @@ def chat(req: ChatRequest, account: CurrentAccount) -> ChatResponse:
     # 5. Settle the bill. Save complete answers only, and only from the primary
     #    provider, so a fallback's answer is not served after the primary recovers.
     left = bucket.settle(account.id, reserve, result.tokens_used)
+    usage.record(account.id, result.tokens_used)
     if result.finished and result.text and provider is primary:
         cache.set(model, req.prompt, result.text)
     return ChatResponse(
