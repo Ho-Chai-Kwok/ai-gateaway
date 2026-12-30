@@ -13,7 +13,7 @@ class Settings(BaseSettings):
 
     redis_url: str = "redis://localhost:6379"
 
-    # When set, this key is registered for the user "demo" at startup
+    # When set, this key is registered on the free plan, as "demo", at startup
     demo_api_key: str = ""
 
     llm_provider: ProviderName = "ollama"
@@ -34,8 +34,9 @@ class Settings(BaseSettings):
     anthropic_small_model: str = "claude-haiku-5-5"
     anthropic_large_model: str = "claude-sonnet-5-5"
 
-    bucket_capacity: int = Field(default=5000, gt=0)
-    refill_per_sec: float = Field(default=10, gt=0)
+    free_tokens_per_hour: int = Field(default=5000, gt=0)
+    pro_tokens_per_hour: int = Field(default=50_000, gt=0)
+
     cache_ttl_seconds: int = Field(default=3600, gt=0)
 
     @field_validator("llm_fallbacks", mode="before")

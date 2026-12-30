@@ -8,14 +8,15 @@ os.environ.update(
     LLM_PROVIDER="mock",
     LLM_FALLBACKS="",
     DEMO_API_KEY="",
-    BUCKET_CAPACITY="5000",
-    REFILL_PER_SEC="10",
+    FREE_TOKENS_PER_HOUR="5000",
+    PRO_TOKENS_PER_HOUR="50000",
 )
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from app import main  # noqa: E402
+from app.limiter import TokenBucket  # noqa: E402
 from app.providers import LLMResult, MockProvider, ProviderError  # noqa: E402
 
 
@@ -29,8 +30,8 @@ def r():
 
 @pytest.fixture
 def client():
-    main.api_keys.add("alice-key", "alice")
-    main.api_keys.add("bob-key", "bob")
+    main.api_keys.add("alice-key", "alice", "free")
+    main.api_keys.add("bob-key", "bob", "pro")
     with TestClient(main.app) as client:
         yield client
 
@@ -58,6 +59,17 @@ class FakeProvider(MockProvider):
         if self.fails:
             raise ProviderError("down")
         return self.result
+
+
+@pytest.fixture
+def bucket_of(monkeypatch, r):
+    """Swap in a bucket that hardly refills, so the sums in a test are exact."""
+
+    def make(capacity):
+        bucket = TokenBucket(r, capacity, refill_per_sec=0.001)
+        monkeypatch.setattr(main, "buckets", {"free": bucket, "pro": bucket})
+
+    return make
 
 
 @pytest.fixture

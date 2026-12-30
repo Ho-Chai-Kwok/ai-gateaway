@@ -3,21 +3,8 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 from conftest import FakeProvider
 
-from app import main
-from app.limiter import TokenBucket
-
 # What /chat reserves for a two-letter prompt: 0 for the prompt + 100 + 500
 SHORT_PROMPT_RESERVE = 600
-
-
-@pytest.fixture
-def bucket_of(monkeypatch, r):
-    """Swap in a bucket that hardly refills, so the sums in a test are exact."""
-
-    def make(capacity):
-        monkeypatch.setattr(main, "bucket", TokenBucket(r, capacity, refill_per_sec=0.001))
-
-    return make
 
 
 def test_50_parallel_chats_only_10_fit(chat, bucket_of, use_providers):
@@ -46,10 +33,13 @@ def test_only_the_tokens_used_are_charged(chat, bucket_of, use_providers):
 
 def test_upstream_failure_returns_502_and_refunds_everything(chat, bucket_of, use_providers):
     bucket_of(5000)
-    use_providers(FakeProvider(fails=True))
+    provider = FakeProvider(tokens_used=0, fails=True)
+    use_providers(provider)
 
     assert chat("hi").status_code == 502
-    assert main.bucket.consume("alice", 0) == (True, 5000)
+
+    provider.fails = False
+    assert chat("hi").json()["tokens_left"] == 5000
 
 
 def test_repeated_prompt_comes_from_the_cache_for_free(chat, bucket_of, use_providers):

@@ -1,23 +1,42 @@
 import hashlib
+import secrets
+from typing import NamedTuple
 
 import redis
-from fastapi import HTTPException
+
+from app.plans import PlanName
+
+
+class Account(NamedTuple):
+    id: str  # from the key's hash, so every key has its own budget
+    name: str
+    plan: PlanName
 
 
 class ApiKeys:
-    """Maps API keys to users. Only a hash of each key is stored in Redis."""
+    """API keys and their plans. Redis only ever sees a hash of each key."""
 
     def __init__(self, r: redis.Redis):
         self.r = r
 
-    def _key(self, api_key: str) -> str:
-        return f"apikey:{hashlib.sha256(api_key.encode()).hexdigest()}"
+    def _hash(self, api_key: str) -> str:
+        return hashlib.sha256(api_key.encode()).hexdigest()
 
-    def add(self, api_key: str, user_id: str) -> None:
-        self.r.set(self._key(api_key), user_id)
+    def create(self, name: str, plan: PlanName) -> str:
+        """Make a new random key. This is the only time it can be read."""
+        api_key = f"gw_{secrets.token_urlsafe(32)}"
+        self.add(api_key, name, plan)
+        return api_key
 
-    def user_for(self, api_key: str | None) -> str:
-        user_id = self.r.get(self._key(api_key)) if api_key else None
-        if user_id is None:
-            raise HTTPException(status_code=401, detail="Missing or unknown API key")
-        return user_id
+    def add(self, api_key: str, name: str, plan: PlanName) -> None:
+        self.r.hset(f"key:{self._hash(api_key)}", mapping={"name": name, "plan": plan})
+
+    def revoke(self, api_key: str) -> bool:
+        return self.r.delete(f"key:{self._hash(api_key)}") == 1
+
+    def find(self, api_key: str | None) -> Account | None:
+        if not api_key:
+            return None
+        digest = self._hash(api_key)
+        found = self.r.hgetall(f"key:{digest}")
+        return Account(id=digest[:16], **found) if found else None
