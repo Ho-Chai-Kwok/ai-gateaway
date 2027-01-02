@@ -34,9 +34,9 @@ from app.usage import Usage
 setup_logging()
 logger = logging.getLogger(__name__)
 
-# When every connection is busy, requests wait for one instead of failing
+# When all 200 connections are busy, requests wait for one instead of failing
 r = Redis.from_pool(
-    BlockingConnectionPool.from_url(settings.redis_url, max_connections=50, decode_responses=True)
+    BlockingConnectionPool.from_url(settings.redis_url, max_connections=200, decode_responses=True)
 )
 
 buckets = {
