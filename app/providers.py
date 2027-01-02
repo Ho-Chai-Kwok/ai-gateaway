@@ -1,5 +1,7 @@
+import json
 import logging
 from abc import ABC, abstractmethod
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from typing import NamedTuple
 
 import anthropic
@@ -12,10 +14,21 @@ from app.settings import ProviderName, Settings
 logger = logging.getLogger(__name__)
 
 
+class Done(NamedTuple):
+    """The end of a reply, and what it cost."""
+
+    tokens_used: int
+    finished: bool  # False when the reply was cut off, e.g. at max_tokens
+
+
 class LLMResult(NamedTuple):
     text: str
     tokens_used: int
-    finished: bool  # False when the reply was cut off, e.g. at max_tokens
+    finished: bool
+
+
+# A reply as it is written: pieces of text, then one Done
+Pieces = AsyncGenerator[str | Done, None]
 
 
 class ProviderError(Exception):
@@ -29,8 +42,24 @@ class Provider(ABC):
         self.models: dict[Size, str] = {"small": small_model, "large": large_model}
 
     @abstractmethod
+    def stream(self, prompt: str, model: str, max_tokens: int) -> Pieces:
+        """Yield the reply piece by piece, then Done. Raises ProviderError if it cannot."""
+
     async def generate(self, prompt: str, model: str, max_tokens: int) -> LLMResult:
-        """Return the reply, or raise ProviderError."""
+        """Return the whole reply at once."""
+        text = ""
+        async for piece in self.stream(prompt, model, max_tokens):
+            if isinstance(piece, Done):
+                return LLMResult(text, *piece)
+            text += piece
+        raise ProviderError(f"{self.name}: the reply ended early")
+
+    async def start_stream(
+        self, prompt: str, model: str, max_tokens: int
+    ) -> tuple[str | Done, Pieces]:
+        """Wait for the first piece, which shows that the provider is working."""
+        pieces = self.stream(prompt, model, max_tokens)
+        return await anext(pieces), pieces
 
 
 class MockProvider(Provider):
@@ -41,8 +70,10 @@ class MockProvider(Provider):
     def __init__(self):
         super().__init__("mock-small", "mock-large")
 
-    async def generate(self, prompt, model, max_tokens):
-        return LLMResult(text="This is a mock reply.", tokens_used=25, finished=True)
+    async def stream(self, prompt, model, max_tokens):
+        for piece in ("This ", "is ", "a ", "mock ", "reply."):
+            yield piece
+        yield Done(tokens_used=25, finished=True)
 
 
 class OllamaProvider(Provider):
@@ -55,26 +86,31 @@ class OllamaProvider(Provider):
             base_url=base_url, timeout=httpx2.Timeout(timeout, connect=5)
         )
 
-    async def generate(self, prompt, model, max_tokens):
+    async def stream(self, prompt, model, max_tokens):
+        body = {
+            "model": model,
+            "messages": [{"role": "user", "content": prompt}],
+            "options": {"num_predict": max_tokens},
+            "stream": True,
+        }
         try:
-            resp = await self.client.post(
-                "/api/chat",
-                json={
-                    "model": model,
-                    "messages": [{"role": "user", "content": prompt}],
-                    "options": {"num_predict": max_tokens},
-                    "stream": False,
-                },
-            )
-            resp.raise_for_status()
-            data = resp.json()
-            return LLMResult(
-                text=data["message"]["content"],
-                tokens_used=data.get("prompt_eval_count", 0) + data.get("eval_count", 0),
-                finished=data.get("done_reason") == "stop",
-            )
-        except (httpx2.HTTPError, ValueError, KeyError) as e:
+            async with self.client.stream("POST", "/api/chat", json=body) as resp:
+                resp.raise_for_status()
+                # One JSON object per line. The last one has the token counts.
+                async for line in resp.aiter_lines():
+                    data = json.loads(line)
+                    if text := data["message"]["content"]:
+                        yield text
+                    if data["done"]:
+                        yield Done(
+                            tokens_used=data.get("prompt_eval_count", 0)
+                            + data.get("eval_count", 0),
+                            finished=data.get("done_reason") == "stop",
+                        )
+                        return
+        except (httpx2.HTTPError, ValueError, KeyError, TypeError) as e:
             raise ProviderError(f"Ollama: {e!r}") from e
+        raise ProviderError("Ollama: the reply ended early")
 
 
 class GroqProvider(Provider):
@@ -90,27 +126,38 @@ class GroqProvider(Provider):
             timeout=httpx2.Timeout(60, connect=5),
         )
 
-    async def generate(self, prompt, model, max_tokens):
+    async def stream(self, prompt, model, max_tokens):
+        body = {
+            "model": model,
+            "messages": [{"role": "user", "content": prompt}],
+            "max_completion_tokens": max_tokens,
+            "reasoning_effort": "low",
+            "stream": True,
+            "stream_options": {"include_usage": True},
+        }
+        tokens_used = finish_reason = None
         try:
-            resp = await self.client.post(
-                "/chat/completions",
-                json={
-                    "model": model,
-                    "messages": [{"role": "user", "content": prompt}],
-                    "max_completion_tokens": max_tokens,
-                    "reasoning_effort": "low",
-                },
-            )
-            resp.raise_for_status()
-            data = resp.json()
-            choice = data["choices"][0]
-            return LLMResult(
-                text=choice["message"]["content"] or "",
-                tokens_used=data["usage"]["total_tokens"],
-                finished=choice["finish_reason"] == "stop",
-            )
-        except (httpx2.HTTPError, ValueError, KeyError, IndexError) as e:
+            async with self.client.stream("POST", "/chat/completions", json=body) as resp:
+                resp.raise_for_status()
+                # Server-sent events: "data: {...}" lines, then "data: [DONE]"
+                async for line in resp.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    event = line.removeprefix("data:").strip()
+                    if event == "[DONE]":
+                        break
+                    data = json.loads(event)
+                    if data.get("usage"):
+                        tokens_used = data["usage"]["total_tokens"]
+                    for choice in data["choices"]:  # empty in the event with the usage
+                        finish_reason = choice.get("finish_reason") or finish_reason
+                        if text := choice["delta"].get("content"):
+                            yield text
+        except (httpx2.HTTPError, ValueError, KeyError, TypeError) as e:
             raise ProviderError(f"Groq: {e!r}") from e
+        if tokens_used is None or finish_reason is None:
+            raise ProviderError("Groq: the reply ended early")
+        yield Done(tokens_used, finished=finish_reason == "stop")
 
 
 class AnthropicProvider(Provider):
@@ -122,20 +169,22 @@ class AnthropicProvider(Provider):
             raise ValueError("The anthropic provider needs ANTHROPIC_API_KEY in .env")
         self.client = anthropic.AsyncAnthropic(api_key=api_key)
 
-    async def generate(self, prompt, model, max_tokens):
+    async def stream(self, prompt, model, max_tokens):
         try:
-            resp = await self.client.messages.create(
+            async with self.client.messages.stream(
                 model=model,
                 max_tokens=max_tokens,
                 output_config={"effort": "low"},
                 messages=[{"role": "user", "content": prompt}],
-            )
-        except anthropic.APIError as e:
+            ) as reply:
+                async for text in reply.text_stream:
+                    yield text
+                message = await reply.get_final_message()
+        except (anthropic.APIError, httpx2.HTTPError) as e:
             raise ProviderError(f"Anthropic: {e!r}") from e
-        return LLMResult(
-            text="".join(b.text for b in resp.content if b.type == "text"),
-            tokens_used=resp.usage.input_tokens + resp.usage.output_tokens,
-            finished=resp.stop_reason == "end_turn",
+        yield Done(
+            tokens_used=message.usage.input_tokens + message.usage.output_tokens,
+            finished=message.stop_reason == "end_turn",
         )
 
 
@@ -165,13 +214,13 @@ def build_provider(name: ProviderName, settings: Settings) -> Provider:
             return MockProvider()
 
 
-async def generate_with_fallback(
-    providers: list[Provider], prompt: str, size: Size, max_tokens: int
-) -> tuple[Provider, LLMResult]:
-    """Try each provider in order. Returns the one that answered and its reply."""
+async def with_fallback[T](
+    providers: list[Provider], call: Callable[[Provider], Awaitable[T]]
+) -> tuple[Provider, T]:
+    """Try each provider in order. Returns the one that worked and what it gave."""
     for provider in providers:
         try:
-            return provider, await provider.generate(prompt, provider.models[size], max_tokens)
+            return provider, await call(provider)
         except ProviderError as e:
             PROVIDER_ERRORS.labels(provider.name).inc()
             logger.warning("Provider %s failed: %s", provider.name, e)

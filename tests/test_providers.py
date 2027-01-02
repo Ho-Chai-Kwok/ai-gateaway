@@ -29,24 +29,30 @@ def generate(provider):
 
 
 def ollama_reply(done_reason):
-    return {
-        "message": {"role": "assistant", "content": "hello"},
-        "done_reason": done_reason,
-        "prompt_eval_count": 11,
-        "eval_count": 18,
-    }
+    lines = [
+        {"message": {"role": "assistant", "content": "hel"}, "done": False},
+        {"message": {"role": "assistant", "content": "lo"}, "done": False},
+        {
+            "message": {"role": "assistant", "content": ""},
+            "done": True,
+            "done_reason": done_reason,
+            "prompt_eval_count": 11,
+            "eval_count": 18,
+        },
+    ]
+    return "".join(json.dumps(line) + "\n" for line in lines)
 
 
 def groq_reply(finish_reason):
-    return {
-        "choices": [
-            {
-                "message": {"role": "assistant", "content": "hello"},
-                "finish_reason": finish_reason,
-            }
-        ],
-        "usage": {"prompt_tokens": 11, "completion_tokens": 18, "total_tokens": 29},
-    }
+    usage = {"prompt_tokens": 11, "completion_tokens": 18, "total_tokens": 29}
+    events = [
+        {"choices": [{"delta": {"role": "assistant", "content": ""}, "finish_reason": None}]},
+        {"choices": [{"delta": {"content": "hel"}, "finish_reason": None}]},
+        {"choices": [{"delta": {"content": "lo"}, "finish_reason": None}]},
+        {"choices": [{"delta": {}, "finish_reason": finish_reason}]},
+        {"choices": [], "usage": usage},
+    ]
+    return "".join(f"data: {json.dumps(event)}\n\n" for event in events) + "data: [DONE]\n\n"
 
 
 @pytest.mark.parametrize(
@@ -62,7 +68,7 @@ def test_reads_the_reply(provider, body, limit, reason, finished):
 
     def handler(request):
         sent.update(json.loads(request.content))
-        return httpx2.Response(200, json=body(reason))
+        return httpx2.Response(200, text=body(reason))
 
     result = generate(answer_with(provider(), handler))
 
@@ -84,6 +90,14 @@ def test_reads_the_reply(provider, body, limit, reason, finished):
 def test_every_bad_answer_becomes_a_provider_error(provider, response):
     with pytest.raises(ProviderError):
         generate(answer_with(provider(), lambda request: response))
+
+
+@pytest.mark.parametrize(("provider", "body"), [(ollama, ollama_reply), (groq, groq_reply)])
+def test_a_reply_that_stops_early_is_an_error(provider, body):
+    half = body("stop")[: len(body("stop")) // 2].rsplit("\n", 1)[0] + "\n"
+
+    with pytest.raises(ProviderError, match="ended early"):
+        generate(answer_with(provider(), lambda request: httpx2.Response(200, text=half)))
 
 
 def test_no_connection_becomes_a_provider_error():

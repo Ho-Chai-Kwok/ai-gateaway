@@ -18,7 +18,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from app import main  # noqa: E402
 from app.limiter import TokenBucket  # noqa: E402
-from app.providers import LLMResult, MockProvider, ProviderError  # noqa: E402
+from app.providers import Done, MockProvider, ProviderError  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -53,8 +53,9 @@ def client(gateway, run):
 
 @pytest.fixture
 def chat(client):
-    def send(prompt, key="alice-key"):
-        return client.post("/chat", json={"prompt": prompt}, headers={"X-API-Key": key})
+    def send(prompt, key="alice-key", **options):
+        body = {"prompt": prompt, **options}
+        return client.post("/chat", json=body, headers={"X-API-Key": key})
 
     return send
 
@@ -65,15 +66,19 @@ class FakeProvider(MockProvider):
     def __init__(self, name="fake", tokens_used=25, finished=True, fails=False):
         super().__init__()
         self.name = name
-        self.result = LLMResult("fake reply", tokens_used, finished)
-        self.fails = fails
+        self.done = Done(tokens_used, finished)
+        self.fails = fails  # True, or "midway" to fail after the first piece
         self.calls = 0
 
-    async def generate(self, prompt, model, max_tokens):
+    async def stream(self, prompt, model, max_tokens):
         self.calls += 1
-        if self.fails:
+        if self.fails is True:
             raise ProviderError("down")
-        return self.result
+        yield "fake "
+        if self.fails == "midway":
+            raise ProviderError("down")
+        yield "reply"
+        yield self.done
 
 
 @pytest.fixture

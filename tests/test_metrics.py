@@ -1,3 +1,5 @@
+import asyncio
+
 import pytest
 from conftest import FakeProvider
 from prometheus_client import REGISTRY
@@ -70,3 +72,17 @@ def test_metrics_page_is_in_prometheus_format(client, chat):
 
     assert resp.headers["content-type"].startswith("text/plain")
     assert 'gateway_cache_requests_total{result="miss"}' in resp.text
+
+
+def test_a_stream_is_timed_to_its_end(chat, use_providers, grew_by):
+    class SlowProvider(FakeProvider):
+        async def stream(self, *args):
+            async for piece in super().stream(*args):
+                yield piece
+                await asyncio.sleep(0.05)
+
+    use_providers(SlowProvider())
+
+    chat("hi", stream=True)
+
+    assert grew_by("gateway_request_seconds_sum", path="/chat") > 0.1
