@@ -4,11 +4,11 @@ import uuid
 from contextlib import asynccontextmanager
 from typing import Annotated
 
-import redis
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, Security
 from fastapi.security import APIKeyHeader
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel
+from redis.asyncio import BlockingConnectionPool, Redis
 
 from app.auth import Account, ApiKeys
 from app.cache import ResponseCache
@@ -24,7 +24,10 @@ from app.usage import Usage
 setup_logging()
 logger = logging.getLogger(__name__)
 
-r = redis.Redis.from_url(settings.redis_url, decode_responses=True)
+# When every connection is busy, requests wait for one instead of failing
+r = Redis.from_pool(
+    BlockingConnectionPool.from_url(settings.redis_url, max_connections=50, decode_responses=True)
+)
 
 buckets = {
     name: TokenBucket(r, plan.tokens_per_hour, plan.tokens_per_hour / 3600)
@@ -42,8 +45,9 @@ usage = Usage(r)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     if settings.demo_api_key:
-        api_keys.add(settings.demo_api_key, "demo", "free")
+        await api_keys.add(settings.demo_api_key, "demo", "free")
     yield
+    await r.aclose()
 
 
 app = FastAPI(title="AI Gateway", lifespan=lifespan)
@@ -79,8 +83,8 @@ async def observe(request: Request, call_next):
 api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
 
 
-def current_account(api_key: Annotated[str | None, Security(api_key_header)]) -> Account:
-    account = api_keys.find(api_key)
+async def current_account(api_key: Annotated[str | None, Security(api_key_header)]) -> Account:
+    account = await api_keys.find(api_key)
     if account is None:
         raise HTTPException(status_code=401, detail="Missing or unknown API key")
     return account
@@ -112,19 +116,19 @@ class UsageResponse(BaseModel):
 
 
 @app.get("/health")
-def health():
-    return {"status": "ok", "redis": r.ping()}
+async def health():
+    return {"status": "ok", "redis": await r.ping()}
 
 
 @app.get("/metrics", include_in_schema=False)
-def metrics():
+async def metrics():
     return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
 @app.get("/usage")
-def get_usage(account: CurrentAccount) -> UsageResponse:
-    _, left = buckets[account.plan].consume(account.id, 0)
-    requests, tokens = usage.totals(account.id)
+async def get_usage(account: CurrentAccount) -> UsageResponse:
+    _, left = await buckets[account.plan].consume(account.id, 0)
+    requests, tokens = await usage.totals(account.id)
     return UsageResponse(
         name=account.name,
         plan=account.plan,
@@ -149,7 +153,7 @@ def log_chat(account: Account, provider: str, model: str, cached: bool, tokens: 
 
 
 @app.post("/chat")
-def chat(req: ChatRequest, account: CurrentAccount) -> ChatResponse:
+async def chat(req: ChatRequest, account: CurrentAccount) -> ChatResponse:
     bucket = buckets[account.plan]
 
     # 1. Pick a small or large model
@@ -157,10 +161,10 @@ def chat(req: ChatRequest, account: CurrentAccount) -> ChatResponse:
 
     # 2. A cached answer costs nothing
     model = primary.models[size]
-    cached = cache.get(model, req.prompt)
+    cached = await cache.get(model, req.prompt)
     if cached is not None:
-        _, left = bucket.consume(account.id, 0)
-        usage.record(account.id, 0)
+        _, left = await bucket.consume(account.id, 0)
+        await usage.record(account.id, 0)
         log_chat(account, primary.name, model, cached=True, tokens=0)
         return ChatResponse(
             reply=cached,
@@ -175,26 +179,26 @@ def chat(req: ChatRequest, account: CurrentAccount) -> ChatResponse:
     #    fits languages such as Chinese, at 3 bytes a character), 100 for hidden
     #    tokens the provider adds, and the longest reply allowed
     reserve = len(req.prompt.encode()) // 3 + 100 + max_tokens
-    allowed, _ = bucket.consume(account.id, reserve)
+    allowed, _ = await bucket.consume(account.id, reserve)
     if not allowed:
         raise HTTPException(status_code=429, detail="Token limit reached")
 
     # 4. Call the LLM, falling back to the next provider if one fails
     try:
-        provider, result = generate_with_fallback(providers, req.prompt, size, max_tokens)
+        provider, result = await generate_with_fallback(providers, req.prompt, size, max_tokens)
     except ProviderError as e:
         logger.exception("LLM call failed")
-        bucket.refund(account.id, reserve)
+        await bucket.refund(account.id, reserve)
         raise HTTPException(status_code=502, detail="Upstream LLM error") from e
 
     # 5. Settle the bill. Save complete answers only, and only from the primary
     #    provider, so a fallback's answer is not served after the primary recovers.
-    left = bucket.settle(account.id, reserve, result.tokens_used)
-    usage.record(account.id, result.tokens_used)
+    left = await bucket.settle(account.id, reserve, result.tokens_used)
+    await usage.record(account.id, result.tokens_used)
     TOKENS.labels(account.name, account.plan).inc(result.tokens_used)
     log_chat(account, provider.name, provider.models[size], cached=False, tokens=result.tokens_used)
     if result.finished and result.text and provider is primary:
-        cache.set(model, req.prompt, result.text)
+        await cache.set(model, req.prompt, result.text)
     return ChatResponse(
         reply=result.text,
         provider=provider.name,

@@ -47,29 +47,31 @@ class TokenBucket:
         self.consume_script = r.register_script(LOAD + CONSUME_STEP + SAVE)
         self.adjust_script = r.register_script(LOAD + ADJUST_STEP + SAVE)
 
-    def _run(self, script, user_id, amount):
-        allowed, left = script(
+    async def _run(self, script, user_id, amount):
+        allowed, left = await script(
             keys=[f"bucket:{user_id}"],
             args=[self.capacity, self.refill_per_sec, amount],
         )
         return bool(allowed), left
 
-    def consume(self, user_id, tokens):
+    async def consume(self, user_id, tokens):
         """Take tokens if there are enough. Returns (allowed, tokens_left)."""
         if tokens < 0:
             raise ValueError("tokens must not be negative")
-        return self._run(self.consume_script, user_id, tokens)
+        return await self._run(self.consume_script, user_id, tokens)
 
-    def refund(self, user_id, tokens):
+    async def refund(self, user_id, tokens):
         """Give tokens back, never above capacity. Returns tokens_left."""
         if tokens < 0:
             raise ValueError("tokens must not be negative")
-        return self._run(self.adjust_script, user_id, tokens)[1]
+        _, left = await self._run(self.adjust_script, user_id, tokens)
+        return left
 
-    def settle(self, user_id, reserved, used):
+    async def settle(self, user_id, reserved, used):
         """Replace a reservation with the real cost. Returns tokens_left.
 
         If the call used more than was reserved, the extra is charged too. The
         bucket can then go below zero, and the user waits until it refills.
         """
-        return self._run(self.adjust_script, user_id, reserved - used)[1]
+        _, left = await self._run(self.adjust_script, user_id, reserved - used)
+        return left

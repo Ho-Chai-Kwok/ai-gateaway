@@ -12,10 +12,10 @@ class ResponseCache:
         digest = hashlib.sha256(f"{model}:{prompt.strip()}".encode()).hexdigest()
         return f"cache:{digest}"
 
-    def get(self, model, prompt):
-        reply = self.r.get(self._key(model, prompt))
+    async def get(self, model, prompt):
+        reply = await self.r.get(self._key(model, prompt))
         CACHE.labels("miss" if reply is None else "hit").inc()
         return reply
 
-    def set(self, model, prompt, reply):
-        self.r.set(self._key(model, prompt), reply, ex=self.ttl)
+    async def set(self, model, prompt, reply):
+        await self.r.set(self._key(model, prompt), reply, ex=self.ttl)

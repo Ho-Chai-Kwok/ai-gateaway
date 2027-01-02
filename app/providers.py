@@ -29,7 +29,7 @@ class Provider(ABC):
         self.models: dict[Size, str] = {"small": small_model, "large": large_model}
 
     @abstractmethod
-    def generate(self, prompt: str, model: str, max_tokens: int) -> LLMResult:
+    async def generate(self, prompt: str, model: str, max_tokens: int) -> LLMResult:
         """Return the reply, or raise ProviderError."""
 
 
@@ -41,7 +41,7 @@ class MockProvider(Provider):
     def __init__(self):
         super().__init__("mock-small", "mock-large")
 
-    def generate(self, prompt, model, max_tokens):
+    async def generate(self, prompt, model, max_tokens):
         return LLMResult(text="This is a mock reply.", tokens_used=25, finished=True)
 
 
@@ -51,11 +51,13 @@ class OllamaProvider(Provider):
     def __init__(self, base_url: str, timeout: float, small_model: str, large_model: str):
         super().__init__(small_model, large_model)
         # Generating can be slow on a CPU, but connecting should not be.
-        self.client = httpx2.Client(base_url=base_url, timeout=httpx2.Timeout(timeout, connect=5))
+        self.client = httpx2.AsyncClient(
+            base_url=base_url, timeout=httpx2.Timeout(timeout, connect=5)
+        )
 
-    def generate(self, prompt, model, max_tokens):
+    async def generate(self, prompt, model, max_tokens):
         try:
-            resp = self.client.post(
+            resp = await self.client.post(
                 "/api/chat",
                 json={
                     "model": model,
@@ -82,15 +84,15 @@ class GroqProvider(Provider):
         super().__init__(small_model, large_model)
         if not api_key:
             raise ValueError("The groq provider needs GROQ_API_KEY in .env")
-        self.client = httpx2.Client(
+        self.client = httpx2.AsyncClient(
             base_url=base_url,
             headers={"Authorization": f"Bearer {api_key}"},
             timeout=httpx2.Timeout(60, connect=5),
         )
 
-    def generate(self, prompt, model, max_tokens):
+    async def generate(self, prompt, model, max_tokens):
         try:
-            resp = self.client.post(
+            resp = await self.client.post(
                 "/chat/completions",
                 json={
                     "model": model,
@@ -118,11 +120,11 @@ class AnthropicProvider(Provider):
         super().__init__(small_model, large_model)
         if not api_key:
             raise ValueError("The anthropic provider needs ANTHROPIC_API_KEY in .env")
-        self.client = anthropic.Anthropic(api_key=api_key)
+        self.client = anthropic.AsyncAnthropic(api_key=api_key)
 
-    def generate(self, prompt, model, max_tokens):
+    async def generate(self, prompt, model, max_tokens):
         try:
-            resp = self.client.messages.create(
+            resp = await self.client.messages.create(
                 model=model,
                 max_tokens=max_tokens,
                 output_config={"effort": "low"},
@@ -163,13 +165,13 @@ def build_provider(name: ProviderName, settings: Settings) -> Provider:
             return MockProvider()
 
 
-def generate_with_fallback(
+async def generate_with_fallback(
     providers: list[Provider], prompt: str, size: Size, max_tokens: int
 ) -> tuple[Provider, LLMResult]:
     """Try each provider in order. Returns the one that answered and its reply."""
     for provider in providers:
         try:
-            return provider, provider.generate(prompt, provider.models[size], max_tokens)
+            return provider, await provider.generate(prompt, provider.models[size], max_tokens)
         except ProviderError as e:
             PROVIDER_ERRORS.labels(provider.name).inc()
             logger.warning("Provider %s failed: %s", provider.name, e)

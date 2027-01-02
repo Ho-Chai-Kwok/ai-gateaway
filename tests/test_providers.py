@@ -1,3 +1,4 @@
+import asyncio
 import json
 
 import httpx2
@@ -17,8 +18,14 @@ def groq():
 
 def answer_with(provider, handler):
     """Send the provider's requests to `handler` instead of the network."""
-    provider.client = httpx2.Client(base_url="http://test", transport=httpx2.MockTransport(handler))
+    provider.client = httpx2.AsyncClient(
+        base_url="http://test", transport=httpx2.MockTransport(handler)
+    )
     return provider
+
+
+def generate(provider):
+    return asyncio.run(provider.generate("hi", "small", 50))
 
 
 def ollama_reply(done_reason):
@@ -57,7 +64,7 @@ def test_reads_the_reply(provider, body, limit, reason, finished):
         sent.update(json.loads(request.content))
         return httpx2.Response(200, json=body(reason))
 
-    result = answer_with(provider(), handler).generate("hi", "small", 50)
+    result = generate(answer_with(provider(), handler))
 
     assert result == ("hello", 29, finished)
     assert sent["model"] == "small"
@@ -76,7 +83,7 @@ def test_reads_the_reply(provider, body, limit, reason, finished):
 )
 def test_every_bad_answer_becomes_a_provider_error(provider, response):
     with pytest.raises(ProviderError):
-        answer_with(provider(), lambda request: response).generate("hi", "small", 50)
+        generate(answer_with(provider(), lambda request: response))
 
 
 def test_no_connection_becomes_a_provider_error():
@@ -84,7 +91,7 @@ def test_no_connection_becomes_a_provider_error():
         raise httpx2.ConnectError("refused")
 
     with pytest.raises(ProviderError):
-        answer_with(ollama(), refuse).generate("hi", "small", 50)
+        generate(answer_with(ollama(), refuse))
 
 
 def test_fallbacks_are_read_as_a_comma_separated_list(monkeypatch):

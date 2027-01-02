@@ -1,15 +1,16 @@
 """Manage API keys: python -m app.keys create alice --plan pro"""
 
 import argparse
+import asyncio
 
-import redis
+from redis.asyncio import Redis
 
 from app.auth import ApiKeys
 from app.plans import PLANS
 from app.settings import settings
 
 
-def main() -> None:
+async def run() -> None:
     parser = argparse.ArgumentParser(prog="python -m app.keys")
     commands = parser.add_subparsers(dest="command", required=True)
 
@@ -21,14 +22,18 @@ def main() -> None:
     revoke.add_argument("key")
 
     args = parser.parse_args()
-    api_keys = ApiKeys(redis.Redis.from_url(settings.redis_url, decode_responses=True))
+    async with Redis.from_url(settings.redis_url, decode_responses=True) as r:
+        api_keys = ApiKeys(r)
+        if args.command == "create":
+            print(await api_keys.create(args.name, args.plan))
+        elif await api_keys.revoke(args.key):
+            print("Key revoked")
+        else:
+            parser.exit(1, "No such key\n")
 
-    if args.command == "create":
-        print(api_keys.create(args.name, args.plan))
-    elif api_keys.revoke(args.key):
-        print("Key revoked")
-    else:
-        parser.exit(1, "No such key\n")
+
+def main() -> None:
+    asyncio.run(run())
 
 
 if __name__ == "__main__":

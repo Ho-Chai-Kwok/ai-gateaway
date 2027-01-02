@@ -13,6 +13,7 @@ os.environ.update(
 )
 
 import pytest  # noqa: E402
+import redis  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from app import main  # noqa: E402
@@ -22,18 +23,32 @@ from app.providers import LLMResult, MockProvider, ProviderError  # noqa: E402
 
 @pytest.fixture(autouse=True)
 def r():
-    """The Redis the gateway uses, emptied before every test."""
-    main.r.flushdb()
-    yield main.r
-    main.r.flushdb()
+    """The gateway's Redis, emptied before every test."""
+    with redis.Redis.from_url(REDIS_URL, decode_responses=True) as r:
+        r.flushdb()
+        yield r
+        r.flushdb()
+
+
+@pytest.fixture(scope="session")
+def gateway():
+    # One for all tests, because the gateway's Redis connections belong to the
+    # event loop they were opened in
+    with TestClient(main.app) as client:
+        yield client
 
 
 @pytest.fixture
-def client():
-    main.api_keys.add("alice-key", "alice", "free")
-    main.api_keys.add("bob-key", "bob", "pro")
-    with TestClient(main.app) as client:
-        yield client
+def run(gateway):
+    """Call one of the gateway's own async functions from a test."""
+    return gateway.portal.call
+
+
+@pytest.fixture
+def client(gateway, run):
+    run(main.api_keys.add, "alice-key", "alice", "free")
+    run(main.api_keys.add, "bob-key", "bob", "pro")
+    return gateway
 
 
 @pytest.fixture
@@ -54,7 +69,7 @@ class FakeProvider(MockProvider):
         self.fails = fails
         self.calls = 0
 
-    def generate(self, prompt, model, max_tokens):
+    async def generate(self, prompt, model, max_tokens):
         self.calls += 1
         if self.fails:
             raise ProviderError("down")
@@ -62,11 +77,11 @@ class FakeProvider(MockProvider):
 
 
 @pytest.fixture
-def bucket_of(monkeypatch, r):
+def bucket_of(monkeypatch):
     """Swap in a bucket that hardly refills, so the sums in a test are exact."""
 
     def make(capacity):
-        bucket = TokenBucket(r, capacity, refill_per_sec=0.001)
+        bucket = TokenBucket(main.r, capacity, refill_per_sec=0.001)
         monkeypatch.setattr(main, "buckets", {"free": bucket, "pro": bucket})
 
     return make
