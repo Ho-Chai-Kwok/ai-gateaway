@@ -18,6 +18,7 @@ LLM calls are billed by the token, and one long prompt can cost as much as a hun
 - **Model routing:** short, simple prompts go to a small model and hard ones to a large model.
 - **Caching:** a repeated prompt is answered from Redis, for 0 tokens.
 - **Fallback:** if a provider fails, the next one answers.
+- **Streaming:** replies can be sent piece by piece as the model writes them.
 - **Monitoring:** Prometheus metrics and JSON logs with request IDs.
 
 ## How a request flows
@@ -41,6 +42,7 @@ flowchart TD
 
 - **The budget check is one Lua script.** Checking and then deducting in Python would let two requests spend the same tokens. Redis runs a script without interruption, so they cannot. A test sends 50 requests at once to a bucket that fits 10, and exactly 10 succeed.
 - **Reserve first, settle after.** The length of a reply is unknown until it is finished. The gateway holds the most a call could cost, then refunds what was not used. A failed call gets everything back.
+- **Streams are billed however they end.** The bill is settled when the last piece arrives. If the client hangs up first, the gateway stops the model and charges an estimate for the prompt and the text so far, so hanging up does not make a reply free.
 - **Redis keeps the time.** Clocks on different servers drift apart. The script uses Redis's own `TIME`, so every gateway refills a bucket at the same rate.
 - **Only complete answers are cached.** A reply cut off at the token limit would otherwise be served cut off until it expired. Answers from a fallback are not cached either, so they do not outlive the outage.
 - **Redis stores only a hash of each API key.** Someone who reads the database cannot use the keys.
@@ -73,15 +75,15 @@ Measured with [Locust](https://locust.io) and the mock provider, so the numbers 
 
 | Test | Requests/s | p50 | p95 |
 | --- | --- | --- | --- |
-| About 100 requests/s, new prompts | 50 | 5 ms | 16 ms |
-| About 100 requests/s, cache hits | 48 | 5 ms | 15 ms |
-| As fast as possible, 50 users | 390 | 120 ms | 210 ms |
+| About 100 requests/s, new prompts | 47 | 3 ms | 4 ms |
+| About 100 requests/s, cache hits | 51 | 3 ms | 4 ms |
+| As fast as possible, 50 users | 847 | 57 ms | 78 ms |
 
 | Overspend test | Result |
 | --- | --- |
 | Requests, from 200 concurrent users on one key | 10,000 |
 | Answered, the rest got 429 | 177 |
-| Budget, including refill during the test | 5,028 tokens |
+| Budget, including refill during the test | 5,013 tokens |
 | Charged | 4,425 tokens |
 | **Overspend** | **0 tokens** |
 
@@ -116,10 +118,21 @@ With the gateway running, open [localhost:8000/docs](http://localhost:8000/docs)
 
 | Endpoint | What it does |
 | --- | --- |
-| `POST /chat` | Answer a prompt |
+| `POST /chat` | Answer a prompt. Add `"stream": true` to get the reply as it is written |
 | `GET /usage` | What your key has spent and has left |
 | `GET /metrics` | Prometheus metrics: requests by status, response times, cache hits, tokens per key, provider failures. Needs no key, so do not expose it publicly |
 | `GET /health` | Whether the gateway can reach Redis |
+
+To watch a reply arrive piece by piece:
+
+```bash
+curl -N localhost:8000/chat \
+  -H "X-API-Key: demo-key" \
+  -H "Content-Type: application/json" \
+  -d '{"prompt": "Tell me a joke", "stream": true}'
+```
+
+The stream is made of [server-sent events](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events): a `text` event for each piece, then `done` with the provider, model and tokens used, or `error` if the provider fails partway.
 
 Logs are JSON, one object per line. Each request has an ID, also sent back in the `X-Request-ID` header. Prompts, replies and API keys are never logged.
 
@@ -138,6 +151,7 @@ pytest
 
 - Routing looks at length and keywords, which is crude. A small classifier would judge difficulty better.
 - The cache only matches identical prompts. A semantic cache would also catch rephrased ones.
+- A provider that fails partway through a stream ends it with an error. Falling back only works before the first piece is sent.
 - A single Redis is a single point of failure. Redis Sentinel or Cluster would fix that.
 
 ## Licence
